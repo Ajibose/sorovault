@@ -508,6 +508,31 @@ $ curl -sS -X POST "$BASE/api/wasm/$OLD_HASH"
 `POST` returns **201** for a newly catalogued hash and **200** when it was
 already stored.
 
+For example, after the contract above upgrades from `$OLD_HASH` to
+`$NEW_HASH`, the default query no longer lists it, but `ever=true` still does:
+
+```console
+$ curl -sS "$BASE/api/wasm/$OLD_HASH/contracts?network=testnet&ever=true"
+{
+  "wasm_hash": "c618dae264864ccf446a3c7db27da80c7c83e840131242cc2fe9cd32a2a20781",
+  "network": "testnet",
+  "ever": true,
+  "contracts": [
+    {
+      "contract_id": "CDZZXVGUCLBUTE3WDD6TF2NXPTBPOYTVPPBBIZMSPVIQLUG226XJ4PAN",
+      "network": "testnet",
+      "current_wasm_hash": "0f5bd7b2e93efd1c07d2f5b1f0f2f2a1c0d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7",
+      "first_seen": "2026-08-07T09:14:11Z",
+      "last_refreshed": "2026-09-01T10:02:00Z",
+      "current": false
+    }
+  ],
+  "total": 1,
+  "limit": 50,
+  "offset": 0
+}
+```
+
 ## 15. Deprecate a contract
 
 A team migrating off a contract does not remove it from the registry —
@@ -541,6 +566,22 @@ The browse page shows the successor as a link; `GET
 /api/contracts/$CONTRACT/deprecation?network=testnet` lifts the mark and
 answers with the restored contract.
 
+For example, to lift the mark once the migration is called off. The response is
+the contract with the three deprecation fields gone. If the server sets
+`API_TOKENS`, both this and the `PUT` above also need
+`-H "Authorization: Bearer $API_TOKEN"`:
+
+```console
+$ curl -sS -X DELETE "$BASE/api/contracts/$CONTRACT/deprecation?network=testnet"
+{
+  "contract_id": "CDZZXVGUCLBUTE3WDD6TF2NXPTBPOYTVPPBBIZMSPVIQLUG226XJ4PAN",
+  "network": "testnet",
+  "current_wasm_hash": "c618dae264864ccf446a3c7db27da80c7c83e840131242cc2fe9cd32a2a20781",
+  "first_seen": "2026-08-07T09:14:11Z",
+  "last_refreshed": "2026-10-26T09:31:02Z"
+}
+```
+
 ## Errors, paging and limits
 
 Errors returned by these handlers are JSON. A contract that is not in the
@@ -562,6 +603,24 @@ $ curl -sS "$BASE/api/contracts/CDZZZPYQALFRBQAZD5KCW2SZK4ZF455PJVD7H53AGHXTWAJO
 Paging uses `limit` (default 50, maximum 200) and `offset`. Values that cannot
 be parsed fall back to the defaults rather than failing the request. Request
 bodies are limited to 64 KiB; a batch is limited to 20 contract IDs.
+
+On `/api/contracts`, page with `cursor` in preference to `offset`, which is
+deprecated there. For example, take `next` from one page and pass it back
+unchanged to get the following one; `next` is absent on the last page:
+
+```console
+$ curl -sS "$BASE/api/contracts?network=testnet&limit=1"
+{
+  "contracts": [ … ],
+  "total": 2,
+  "limit": 1,
+  "offset": 0,
+  "next": "<cursor>"
+}
+$ NEXT='<cursor>'   # the "next" value from the response above
+$ curl -sS -G "$BASE/api/contracts" -d network=testnet -d limit=1 \
+    --data-urlencode "cursor=$NEXT"
+```
 
 For the full schema and every parameter, fetch the live document:
 
