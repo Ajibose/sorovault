@@ -3,6 +3,7 @@ package refresher_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"sync"
@@ -165,6 +166,22 @@ func (f *fixture) register(t *testing.T, id, fn string) {
 	f.fake.Deploy(id, moduleWith(t, fn))
 	_, err := f.reg.Register(context.Background(), id)
 	require.NoError(t, err)
+}
+
+// ExampleNew builds a Refresher over an offline registry, then shows that a
+// missing interval is refused rather than left to spin.
+func ExampleNew() {
+	reg := registry.New(stellartest.New(), spec.XDRDecoder{}, store.NewMemory(), registry.Options{})
+
+	r, err := refresher.New(reg, refresher.Options{Interval: time.Hour})
+	fmt.Println(r.Broker() != nil, err)
+
+	_, err = refresher.New(reg, refresher.Options{})
+	fmt.Println(err)
+
+	// Output:
+	// true <nil>
+	// refresher: interval must be positive, got 0s
 }
 
 func TestNewRejectsNonPositiveInterval(t *testing.T) {
@@ -466,6 +483,63 @@ func TestSweepClearsTheMissingMark(t *testing.T) {
 
 // More contracts than fit on one listing page, every one of which moves to
 // the front of the listing as it is refreshed. Each must be checked once.
+// TestSweepAllEdgeCases covers what the happy path above does not: nothing
+// to sweep, a listing one contract longer than a page, and a context that is
+// already cancelled.
+func TestSweepAllEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		contracts    int
+		cancelBefore bool
+		want         refresher.Summary
+		wantErr      error
+	}{
+		{
+			name: "empty registry sweeps to a zero summary",
+			want: refresher.Summary{},
+		},
+		{
+			name:      "one contract past a full page is still refreshed",
+			contracts: store.MaxLimit + 1,
+			want:      refresher.Summary{Checked: store.MaxLimit + 1},
+		},
+		{
+			name:         "pre-cancelled context refreshes nothing",
+			contracts:    2,
+			cancelBefore: true,
+			want:         refresher.Summary{},
+			wantErr:      context.Canceled,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			for i := 0; i < tt.contracts; i++ {
+				f.register(t, contractID(t, i), "hello")
+			}
+			before := f.fake.Calls["WasmHash"]
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tt.cancelBefore {
+				cancel()
+			}
+
+			sum, err := f.refresher(t).SweepAll(ctx)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			assert.Equal(t, tt.want, sum)
+			assert.Equal(t, tt.want.Checked, f.fake.Calls["WasmHash"]-before,
+				"each checked contract costs exactly one RPC call")
+		})
+	}
+}
+
 func TestSweepVisitsEveryContractAcrossPages(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
