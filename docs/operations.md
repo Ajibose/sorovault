@@ -229,6 +229,24 @@ limit (that is `MAX_CONCURRENT_REGISTRATIONS`).
 Use `sslmode=verify-full` (or your platform's equivalent) for a database that
 is not on a private loopback network. Do not expose PostgreSQL publicly.
 
+For example, set the pool size on `serve` alone. `sorovault migrate`, `psql`
+and `pg_dump` reject a URL that carries `pool_max_conns`, so keep it out of
+the shared `DATABASE_URL`:
+
+```bash
+export DATABASE_URL='postgres://sorovault:PASSWORD@db:5432/sorovault?sslmode=verify-full'
+sorovault migrate
+DATABASE_URL="$DATABASE_URL&pool_max_conns=10" sorovault serve
+```
+
+To compare the connections in use with the server's limit:
+
+```bash
+psql -d "$DATABASE_URL" -c "SELECT count(*) AS in_use,
+  current_setting('max_connections') AS max_connections
+  FROM pg_stat_activity WHERE datname = current_database();"
+```
+
 ## Database sizing
 
 The registry has three tables:
@@ -268,9 +286,36 @@ autovacuum settings and monitor table and index bloat. The existing indexes
 cover the common paths: `contracts_by_last_refreshed`, `specs_by_contract` and
 `contracts_by_wasm_hash`.
 
+For example, to find the five contracts whose stored versions take the most
+space:
+
+```bash
+psql -d "$DATABASE_URL" -c "SELECT network, contract_id, count(*) AS versions,
+  pg_size_pretty(sum(pg_column_size(spec))) AS spec_size
+  FROM specs
+  GROUP BY network, contract_id
+  ORDER BY sum(pg_column_size(spec)) DESC
+  LIMIT 5;"
+```
+
 ## Backup and restore
 
 There are two kinds of backup, and they are not substitutes.
+
+For example, a nightly script that takes one of each:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+dir=/var/backups/sorovault
+stamp=$(date +%F)
+
+# Full database, for disaster recovery
+pg_dump --format=custom --no-owner --file="$dir/db-$stamp.dump" "$DATABASE_URL"
+
+# Logical registry, for portability
+sorovault export "$dir/registry-$stamp.json"
+```
 
 ### Physical/logical database backup
 
@@ -298,6 +343,17 @@ connection string, so a half-restored registry is never served.
 
 If you need point-in-time recovery, configure WAL archiving in PostgreSQL. That
 is a database concern, not a SoroVault setting.
+
+For example, to check that a dump is readable and lists the data you expect
+before you need it:
+
+```bash
+pg_restore --list sorovault-2026-10-23.dump | grep 'TABLE DATA'
+```
+
+There should be a line each for `contracts`, `specs`, `wasm_specs` and
+`schema_migrations`, among others. This reads only the archive's table of
+contents, so it does not replace a test restore.
 
 ### Registry export
 
