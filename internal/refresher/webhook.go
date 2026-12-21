@@ -180,8 +180,9 @@ func Sign(secret string, body []byte) string {
 }
 
 // deliverWebhook posts a change payload to a URL, optionally signing it with
-// the given secret. It returns an error if the delivery fails (all retries
-// exhausted).
+// the given secret. It retries transport errors, 429 and 5xx up to three
+// attempts in all, and returns an error if the delivery fails: on the first
+// other non-2xx response, or once the attempts are used up.
 func deliverWebhook(ctx context.Context, url string, secret string, change Change, now func() time.Time, log *slog.Logger, client *http.Client, timeout time.Duration) error {
 	if change.ChangedAt.IsZero() {
 		change.ChangedAt = now().UTC()
@@ -229,6 +230,12 @@ func deliverWebhook(ctx context.Context, url string, secret string, change Chang
 			return nil
 		}
 		lastErr = fmt.Errorf("refresher: webhook returned %s", resp.Status)
+		// A 4xx other than 429 is the receiver rejecting this request (a bad
+		// URL, a failed signature check, auth): sending the same body again
+		// cannot change the answer, so give up now instead of retrying.
+		if !retryableStatus(resp.StatusCode) {
+			return lastErr
+		}
 		// Short backoff before retry
 		select {
 		case <-time.After(200 * time.Millisecond):
@@ -237,6 +244,13 @@ func deliverWebhook(ctx context.Context, url string, secret string, change Chang
 		}
 	}
 	return lastErr
+}
+
+// retryableStatus reports whether a webhook response is worth another
+// attempt: a server error, or 429 asking the sender to slow down. Every other
+// non-2xx status is the receiver's final answer to this request.
+func retryableStatus(code int) bool {
+	return code == http.StatusTooManyRequests || code >= 500
 }
 
 // interfaceURL is where the new interface of a contract can be read.
