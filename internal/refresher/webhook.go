@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -22,6 +23,10 @@ import (
 // and compares the two in constant time; a mismatch means the payload was
 // tampered with, or was not sent by SoroVault at all.
 const SignatureHeader = "X-SoroVault-Signature"
+
+// errWebhookGone reports a receiver that answered 410 Gone. The subscription
+// that owns the URL is marked inactive instead of being retried forever.
+var errWebhookGone = errors.New("refresher: webhook endpoint is gone")
 
 // DefaultWebhookTimeout bounds one delivery.
 //
@@ -229,6 +234,9 @@ func deliverWebhook(ctx context.Context, url string, secret string, change Chang
 				"contract_id", change.ContractID, "status", resp.StatusCode)
 			return nil
 		}
+		if resp.StatusCode == http.StatusGone {
+			return fmt.Errorf("%w: refresher: webhook returned %s", errWebhookGone, resp.Status)
+		}
 		lastErr = fmt.Errorf("refresher: webhook returned %s", resp.Status)
 		// A 4xx other than 429 is the receiver rejecting this request (a bad
 		// URL, a failed signature check, auth): sending the same body again
@@ -236,11 +244,14 @@ func deliverWebhook(ctx context.Context, url string, secret string, change Chang
 		if !retryableStatus(resp.StatusCode) {
 			return lastErr
 		}
-		// Short backoff before retry
-		select {
-		case <-time.After(200 * time.Millisecond):
-		case <-ctx.Done():
-			return ctx.Err()
+		if attempt < 2 {
+			// Short backoff before the next attempt; the last attempt
+			// returns at once so the sweep is not held up for nothing.
+			select {
+			case <-time.After(200 * time.Millisecond):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 	}
 	return lastErr
